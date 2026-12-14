@@ -303,12 +303,12 @@ def call_claude(prompt, gameweek, use_cache=True):
     client = Anthropic()
 
     response = client.messages.create(
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-5-5",
         max_tokens=1500,
         messages=[{"role": "user", "content": prompt}]
     )
 
-    result = response.content[0].text
+    result = "".join(b.text for b in response.content if b.type == "text")
 
     # Cache the response
     CACHE_PATH.parent.mkdir(exist_ok=True)
