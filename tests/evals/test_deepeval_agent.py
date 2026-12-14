@@ -3,7 +3,7 @@ tests/evals/test_deepeval_agent.py
 ===================================
 DeepEval-powered LLM evaluation suite for the FPL Agent.
 
-Uses Claude (claude-sonnet-4-5) as the judge model instead of GPT-4.
+Uses Claude (claude-sonnet-5-5) as the judge model instead of GPT-4.
 This means only one API key is needed — ANTHROPIC_API_KEY — for both
 the FPL agent itself and the evaluation judge.
 
@@ -67,7 +67,7 @@ try:
         Claude-based judge model for DeepEval metrics.
 
         Replaces the default GPT-4 judge so only one API key is needed.
-        Uses claude-sonnet-4-5 — fast and cost-effective for evaluation.
+        Uses claude-sonnet-5-5 — fast and cost-effective for evaluation.
         """
 
         def __init__(self):
@@ -80,18 +80,18 @@ try:
 
         def generate(self, prompt: str) -> str:
             response = self.client.messages.create(
-                model="claude-sonnet-4-5",
+                model="claude-sonnet-5-5",
                 max_tokens=1024,
                 messages=[{"role": "user", "content": prompt}]
             )
-            return response.content[0].text
+            return next(b.text for b in response.content if b.type == "text")
 
         async def a_generate(self, prompt: str) -> str:
             """Async version — falls back to sync for simplicity."""
             return self.generate(prompt)
 
         def get_model_name(self) -> str:
-            return "claude-sonnet-4-5"
+            return "claude-sonnet-5-5"
 
     JUDGE_MODEL = ClaudeJudge()
     DEEPEVAL_AVAILABLE = True
