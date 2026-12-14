@@ -365,9 +365,40 @@ def compute_lineup_probabilities(engine):
         FROM player_history
         WHERE round >= 1
         GROUP BY player_id
-        HAVING COUNT(*) >= 2
+        HAVING COUNT(*) >= 3
+        AND AVG(minutes) >= 60
     """, engine)
+    low_minute_players = pd.read_sql("""
+        SELECT player_id, COUNT(*) as games_played,
+               AVG(minutes) as avg_mins,
+               SUM(CASE WHEN minutes >= 60 THEN 1 ELSE 0 END)::float /
+                   NULLIF(COUNT(*),0) as actual_start_rate
+        FROM player_history WHERE round >= 1
+        GROUP BY player_id HAVING COUNT(*) >= 3 AND AVG(minutes) < 60
+    """, engine)
+    low_minute_map = low_minute_players.set_index("player_id")
 
+    recent_starters = pd.read_sql("""
+        SELECT player_id,
+               COUNT(*) as recent_games,
+               SUM(CASE WHEN minutes >= 60 THEN 1 ELSE 0 END)::float /
+                   NULLIF(COUNT(*),0) as recent_start_rate,
+               AVG(minutes) as recent_avg_mins
+        FROM (
+            SELECT player_id, minutes,
+                   ROW_NUMBER() OVER (PARTITION BY player_id ORDER BY round DESC) as rn
+            FROM player_history
+            WHERE round >= 1
+        ) ranked
+        WHERE rn <= 4
+        GROUP BY player_id
+        HAVING COUNT(*) >= 3
+        AND SUM(CASE WHEN minutes >= 60 THEN 1 ELSE 0 END)::float /
+            NULLIF(COUNT(*),0) >= 0.75
+        AND AVG(minutes) >= 60
+    """, engine)
+    recent_starter_map = recent_starters.set_index("player_id")
+    
     # Merge override into features_df
     features_df = features_df.merge(current_minutes, on="player_id", how="left")
 
@@ -450,23 +481,40 @@ def compute_lineup_probabilities(engine):
             asr = feat_row.get("actual_start_rate", None)
             am = feat_row.get("avg_mins", None)
             if (asr is not None and float(asr) >= 0.8
-                    and am is not None and float(am) >= 70
-                    and int(gp) >= 3
-                    and status == "a"):
+                    and am is not None and float(am) >= 75
+                    and int(gp) >= 4
+                    and status == "a"
+                    and float(asr) >= 0.8):  # must actually be starting
                 combined = max(combined, 0.82)
+            
+            # Suppress bench players — checked separately from features_map
+        if player_id in low_minute_map.index and status == "a":
+            lm = low_minute_map.loc[player_id]
+            if (float(lm.get("avg_mins", 99)) < 50
+                    and float(lm.get("actual_start_rate", 1)) < 0.3
+                    and int(lm.get("games_played", 0)) >= 3):
+                combined = min(combined, 0.45)
+
+        # Recent form override — last 4 GW nailed starter gets floor of 0.72
+        if player_id in recent_starter_map.index and status == "a":
+            rs = recent_starter_map.loc[player_id]
+            if (float(rs.get("recent_start_rate", 0)) >= 0.75
+                    and float(rs.get("recent_avg_mins", 0)) >= 60
+                    and int(rs.get("recent_games", 0)) >= 3):
+                combined = max(combined, 0.72)
 
         # Hard overrides — FPL official status takes precedence
         if status == "i" or (chance is not None and chance == 0 and status != "a"):
             combined = min(combined, MAX_PROB_INJURED)
         elif status == "u":
             combined = min(combined, MAX_PROB_UNAVAILABLE)
-        elif status == "a" and chance is None and news_count == 0:
+        elif status == "a" and chance is None and news_count == 0 and player_id not in low_minute_map.index:
             combined = max(combined, MIN_PROB_AVAILABLE)
         elif status == "s":
             combined = min(combined, 0.02)
 
         # If FPL explicitly confirms availability (chance=100), trust it over minutes trend
-        elif status == "a" and chance == 100:
+        elif status == "a" and chance == 100 and player_id not in low_minute_map.index:
             combined = max(combined, 0.82)
 
         combined = round(float(np.clip(combined, 0.0, 1.0)), 3)
